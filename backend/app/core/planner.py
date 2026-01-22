@@ -82,6 +82,44 @@ async def decompose_query(
         response = await llm.ainvoke(messages)
         content = response.content.strip()
 
+        # Extract usage metadata if available
+        usage_data = {}
+
+        # Debug: Print response structure
+        print(f"DEBUG: Response type: {type(response)}")
+        print(f"DEBUG: Response attributes: {dir(response)}")
+        if hasattr(response, 'response_metadata'):
+            print(f"DEBUG: response_metadata: {response.response_metadata}")
+        if hasattr(response, 'usage_metadata'):
+            print(f"DEBUG: usage_metadata: {response.usage_metadata}")
+
+        # Try multiple possible locations for token usage
+        if hasattr(response, 'usage_metadata') and response.usage_metadata:
+            # LangChain >= 0.2 uses usage_metadata
+            # usage_metadata can be a dict or Pydantic model
+            um = response.usage_metadata
+            if isinstance(um, dict):
+                usage_data = {
+                    'input_tokens': um.get('input_tokens', 0),
+                    'output_tokens': um.get('output_tokens', 0),
+                    'total_tokens': um.get('total_tokens', 0),
+                }
+            else:
+                usage_data = {
+                    'input_tokens': getattr(um, 'input_tokens', 0),
+                    'output_tokens': getattr(um, 'output_tokens', 0),
+                    'total_tokens': getattr(um, 'total_tokens', 0),
+                }
+            print(f"DEBUG: Extracted usage from usage_metadata: {usage_data}")
+        elif hasattr(response, 'response_metadata') and 'token_usage' in response.response_metadata:
+            token_usage = response.response_metadata['token_usage']
+            usage_data = {
+                'input_tokens': token_usage.get('prompt_tokens', 0),
+                'output_tokens': token_usage.get('completion_tokens', 0),
+                'total_tokens': token_usage.get('total_tokens', 0),
+            }
+            print(f"DEBUG: Extracted usage from response_metadata: {usage_data}")
+
         # Parse JSON response
         import json
         # Handle markdown code blocks
@@ -92,6 +130,12 @@ async def decompose_query(
         content = content.strip()
 
         plan = json.loads(content)
+
+        # Attach usage metadata to plan for state tracking
+        if usage_data:
+            for task in plan:
+                task['_usage_metadata'] = usage_data
+
         return plan
     except Exception as e:
         # Fallback to single task
@@ -133,8 +177,28 @@ async def plan_node(state: AgentFactoryState, agents: list[dict[str, Any]]) -> d
     # Decompose query into plan
     plan = await decompose_query(query, agents)
 
-    return {
+    # Extract usage metadata from plan if available
+    update = {
         "current_plan": plan,
         "current_step": 0,
         "approval_pending": True,
     }
+
+    # Track tokens if usage metadata is present
+    if plan and len(plan) > 0 and '_usage_metadata' in plan[0]:
+        usage = plan[0]['_usage_metadata']
+        current_tokens = state.get("session_tokens", 0)
+        current_cost = state.get("session_cost", 0.0)
+
+        # Calculate cost using gpt-4o-mini pricing
+        from ..middleware.cost import calculate_cost
+        cost = calculate_cost(
+            usage['input_tokens'],
+            usage['output_tokens'],
+            model="gpt-4o-mini"
+        )
+
+        update["session_tokens"] = current_tokens + usage['total_tokens']
+        update["session_cost"] = current_cost + cost
+
+    return update

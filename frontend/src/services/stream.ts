@@ -3,6 +3,11 @@ export interface StreamEvent {
   name?: string
   data?: Record<string, unknown>
   run_id?: string
+  usage_metadata?: {
+    input_tokens?: number
+    output_tokens?: number
+    total_tokens?: number
+  }
 }
 
 export type StreamStatus = 'idle' | 'streaming' | 'approval_required' | 'done' | 'error'
@@ -12,6 +17,7 @@ export interface StreamCallbacks {
   onApprovalRequired?: (plan: unknown[]) => void
   onComplete?: () => void
   onError?: (error: Error) => void
+  onUsage?: (tokens: number, cost: number) => void
 }
 
 export function createEventStream(
@@ -42,6 +48,32 @@ export function createEventStream(
         eventSource.close()
         callbacks.onApprovalRequired?.((data as { plan?: unknown[] }).plan || [])
         return
+      }
+
+      // Handle usage_update events from backend
+      if (data.event === 'usage_update') {
+        console.log('[Token Tracking] Received usage_update event:', data)
+        const usageData = data as any
+        if (usageData.usage_metadata?.total_tokens) {
+          const tokens = usageData.usage_metadata.total_tokens
+          const inputTokens = usageData.usage_metadata.input_tokens || 0
+          const outputTokens = usageData.usage_metadata.output_tokens || 0
+          // Simple cost calculation: $0.15 per 1M input tokens, $0.60 per 1M output tokens (gpt-4o-mini pricing)
+          const cost = (inputTokens / 1_000_000) * 0.15 + (outputTokens / 1_000_000) * 0.60
+          console.log('[Token Tracking] Calling onUsage with tokens:', tokens, 'cost:', cost)
+          callbacks.onUsage?.(tokens, cost)
+        }
+        return  // Don't pass usage_update events to onEvent
+      }
+
+      // Handle usage metadata if present in regular events
+      if (data.usage_metadata?.total_tokens) {
+        const tokens = data.usage_metadata.total_tokens
+        const inputTokens = data.usage_metadata.input_tokens || 0
+        const outputTokens = data.usage_metadata.output_tokens || 0
+        // Simple cost calculation: $0.15 per 1M input tokens, $0.60 per 1M output tokens (gpt-4o-mini pricing)
+        const cost = (inputTokens / 1_000_000) * 0.15 + (outputTokens / 1_000_000) * 0.60
+        callbacks.onUsage?.(tokens, cost)
       }
 
       callbacks.onEvent?.(data)
@@ -80,6 +112,32 @@ export function resumeEventStream(
         eventSource.close()
         callbacks.onError?.(new Error((data as { message?: string }).message || 'Stream error'))
         return
+      }
+
+      // Handle usage_update events from backend
+      if (data.event === 'usage_update') {
+        console.log('[Token Tracking] Received usage_update event:', data)
+        const usageData = data as any
+        if (usageData.usage_metadata?.total_tokens) {
+          const tokens = usageData.usage_metadata.total_tokens
+          const inputTokens = usageData.usage_metadata.input_tokens || 0
+          const outputTokens = usageData.usage_metadata.output_tokens || 0
+          // Simple cost calculation: $0.15 per 1M input tokens, $0.60 per 1M output tokens (gpt-4o-mini pricing)
+          const cost = (inputTokens / 1_000_000) * 0.15 + (outputTokens / 1_000_000) * 0.60
+          console.log('[Token Tracking] Calling onUsage with tokens:', tokens, 'cost:', cost)
+          callbacks.onUsage?.(tokens, cost)
+        }
+        return  // Don't pass usage_update events to onEvent
+      }
+
+      // Handle usage metadata if present in regular events
+      if (data.usage_metadata?.total_tokens) {
+        const tokens = data.usage_metadata.total_tokens
+        const inputTokens = data.usage_metadata.input_tokens || 0
+        const outputTokens = data.usage_metadata.output_tokens || 0
+        // Simple cost calculation: $0.15 per 1M input tokens, $0.60 per 1M output tokens (gpt-4o-mini pricing)
+        const cost = (inputTokens / 1_000_000) * 0.15 + (outputTokens / 1_000_000) * 0.60
+        callbacks.onUsage?.(tokens, cost)
       }
 
       callbacks.onEvent?.(data)

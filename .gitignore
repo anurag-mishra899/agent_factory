@@ -75,3 +75,5 @@ htmlcov/
 CLAUDE.md
 SPEC.md
 gpt41.env
+nul
+openai.env

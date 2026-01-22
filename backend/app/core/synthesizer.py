@@ -26,7 +26,7 @@ async def synthesize_results(
     original_query: str,
     plan: list[dict[str, Any]],
     results: dict[str, Any],
-) -> str:
+) -> tuple[str, dict]:
     """Synthesize results from multiple agent executions.
 
     Args:
@@ -35,10 +35,10 @@ async def synthesize_results(
         results: Results from agent executions.
 
     Returns:
-        Synthesized response string.
+        Tuple of (synthesized response string, usage metadata dict).
     """
     if not results:
-        return "No results to synthesize."
+        return "No results to synthesize.", {}
 
     # Format results for the synthesizer
     results_text = []
@@ -73,10 +73,36 @@ async def synthesize_results(
 
     try:
         response = await llm.ainvoke(messages)
-        return response.content
+
+        # Extract usage metadata if available
+        usage_data = {}
+        if hasattr(response, 'usage_metadata') and response.usage_metadata:
+            # LangChain >= 0.2 uses usage_metadata
+            um = response.usage_metadata
+            if isinstance(um, dict):
+                usage_data = {
+                    'input_tokens': um.get('input_tokens', 0),
+                    'output_tokens': um.get('output_tokens', 0),
+                    'total_tokens': um.get('total_tokens', 0),
+                }
+            else:
+                usage_data = {
+                    'input_tokens': getattr(um, 'input_tokens', 0),
+                    'output_tokens': getattr(um, 'output_tokens', 0),
+                    'total_tokens': getattr(um, 'total_tokens', 0),
+                }
+        elif hasattr(response, 'response_metadata') and 'token_usage' in response.response_metadata:
+            token_usage = response.response_metadata['token_usage']
+            usage_data = {
+                'input_tokens': token_usage.get('prompt_tokens', 0),
+                'output_tokens': token_usage.get('completion_tokens', 0),
+                'total_tokens': token_usage.get('total_tokens', 0),
+            }
+
+        return response.content, usage_data
     except Exception as e:
         # Fallback to simple concatenation
-        return f"Results Summary:\n\n{formatted_results}\n\n(Synthesis error: {str(e)})"
+        return f"Results Summary:\n\n{formatted_results}\n\n(Synthesis error: {str(e)})", {}
 
 
 async def synthesizer_node(state: AgentFactoryState) -> dict:
@@ -100,9 +126,27 @@ async def synthesizer_node(state: AgentFactoryState) -> dict:
             break
 
     # Synthesize results
-    final_response = await synthesize_results(original_query, plan, results)
+    final_response, usage_data = await synthesize_results(original_query, plan, results)
 
-    return {
+    # Update tokens and cost if usage data is available
+    update = {
         "final_response": final_response,
         "messages": [AIMessage(content=final_response)],
     }
+
+    if usage_data and usage_data.get('total_tokens'):
+        current_tokens = state.get("session_tokens", 0)
+        current_cost = state.get("session_cost", 0.0)
+
+        # Calculate cost using gpt-4o-mini pricing
+        from ..middleware.cost import calculate_cost
+        cost = calculate_cost(
+            usage_data['input_tokens'],
+            usage_data['output_tokens'],
+            model="gpt-4o-mini"
+        )
+
+        update["session_tokens"] = current_tokens + usage_data['total_tokens']
+        update["session_cost"] = current_cost + cost
+
+    return update

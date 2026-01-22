@@ -46,12 +46,18 @@ def serialize_value(obj: Any) -> Any:
 
 def format_event(event: dict) -> dict:
     """Format LangGraph event for SSE transmission."""
-    return {
+    formatted = {
         "event": event.get("event"),
         "name": event.get("name"),
         "data": serialize_value(event.get("data", {})),
         "run_id": event.get("run_id"),
     }
+
+    # Extract usage metadata if available
+    if "usage_metadata" in event.get("data", {}):
+        formatted["usage_metadata"] = event["data"]["usage_metadata"]
+
+    return formatted
 
 
 @router.get("/threads/{thread_id}/stream")
@@ -67,10 +73,45 @@ async def stream_chat(
             config = {"configurable": {"thread_id": thread_id}}
             inputs = {"messages": [HumanMessage(content=query)]}
 
+            last_tokens = 0
+            last_cost = 0.0
+
             async for event in graph.astream_events(inputs, config, version="v2"):
                 if event.get("event") in RELEVANT_EVENTS:
                     formatted = format_event(event)
                     yield f"data: {json.dumps(formatted)}\n\n"
+
+                # Check for state updates with token/cost changes
+                if event.get("event") == "on_chain_end":
+                    print(f"DEBUG STREAM: on_chain_end event detected, name={event.get('name')}")
+                    state = await graph.aget_state(config)
+                    if state and state.values:
+                        current_tokens = state.values.get("session_tokens", 0)
+                        current_cost = state.values.get("session_cost", 0.0)
+                        print(f"DEBUG STREAM: State tokens={current_tokens}, cost={current_cost}, last_tokens={last_tokens}, last_cost={last_cost}")
+
+                        # Emit usage update if changed
+                        if current_tokens != last_tokens or current_cost != last_cost:
+                            token_delta = current_tokens - last_tokens
+                            cost_delta = current_cost - last_cost
+
+                            usage_event = {
+                                "event": "usage_update",
+                                "usage_metadata": {
+                                    "total_tokens": token_delta,
+                                    "input_tokens": int(token_delta * 0.7),  # Estimate
+                                    "output_tokens": int(token_delta * 0.3),  # Estimate
+                                },
+                                "session_total_tokens": current_tokens,
+                                "session_total_cost": current_cost,
+                            }
+                            print(f"DEBUG STREAM: Emitting usage_update event: {usage_event}")
+                            yield f"data: {json.dumps(usage_event)}\n\n"
+
+                            last_tokens = current_tokens
+                            last_cost = current_cost
+                    else:
+                        print(f"DEBUG STREAM: No state or state.values")
 
                 # Check for approval gate pause
                 if event.get("name") == "approval_gate":

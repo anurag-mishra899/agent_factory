@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from 'react'
 import { StreamEvent, StreamStatus, createEventStream, resumeEventStream } from '../services/stream'
+import { useSessionStore } from '../stores/sessionStore'
 
 interface UseEventSourceReturn {
   events: StreamEvent[]
@@ -16,6 +17,7 @@ export function useEventSource(): UseEventSourceReturn {
   const [status, setStatus] = useState<StreamStatus>('idle')
   const [plan, setPlan] = useState<unknown[] | null>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
+  const updateCost = useSessionStore((state) => state.updateCost)
 
   const stop = useCallback(() => {
     if (cleanupRef.current) {
@@ -50,6 +52,11 @@ export function useEventSource(): UseEventSourceReturn {
       onError: () => {
         setStatus('error')
       },
+      onUsage: (tokens, cost) => {
+        console.log('[Token Tracking] useEventSource onUsage called:', { tokens, cost })
+        updateCost(cost, tokens)
+        console.log('[Token Tracking] updateCost called successfully')
+      },
     })
   }, [stop])
 
@@ -66,6 +73,11 @@ export function useEventSource(): UseEventSourceReturn {
       },
       onError: () => {
         setStatus('error')
+      },
+      onUsage: (tokens, cost) => {
+        console.log('[Token Tracking] useEventSource onUsage called:', { tokens, cost })
+        updateCost(cost, tokens)
+        console.log('[Token Tracking] updateCost called successfully')
       },
     })
   }, [stop])

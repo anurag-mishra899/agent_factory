@@ -118,9 +118,7 @@ export default function MessageList({
                   />
                 </div>
                 <span className="text-sm text-gray-500">
-                  {currentEvents.length > 0
-                    ? `Processing... (${currentEvents.length} events)`
-                    : 'Agents working...'}
+                  Processing...
                 </span>
               </div>
             </div>
